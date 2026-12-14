@@ -1,0 +1,9 @@
+# DataPulse AI — Project Progress Tracker
+
+- [x] Step 1: Environment & Tools Verified (Ubuntu 26.04, Python 3.14, Docker, RTX 5060)
+- [x] Step 2: Project Directory Structure & Git Initialization
+- [ ] Step 3: PostgreSQL + pgvector Database Setup (Docker)
+- [ ] Step 4: Real-World Business & Knowledge Schema Design (SQL)
+- [ ] Step 5: Data Engineering Ingestion & Quality Pipeline
+- [ ] Step 6: AI Text-to-SQL & Hybrid Retrieval Engine with Guardrails
+- [ ] Step 7: FastAPI Backend & User Interface
