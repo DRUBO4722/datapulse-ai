@@ -5,5 +5,5 @@
 - [x] Step 3: PostgreSQL + pgvector Database Setup (Docker)
 - [x] Step 4: Real-World Business & Knowledge Schema Design (SQL)
 - [x] Step 5: Data Engineering Ingestion & Quality Pipeline
-- [ ] Step 6: AI Text-to-SQL & Hybrid Retrieval Engine with Guardrails
+- [x] Step 6: AI Text-to-SQL & Hybrid Retrieval Engine with Guardrails
 - [ ] Step 7: FastAPI Backend & User Interface
