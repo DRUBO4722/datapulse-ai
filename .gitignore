@@ -1,8 +1,8 @@
-.venv/
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
 .env
-data/raw/*
-data/processed/*
-!data/raw/.gitkeep
-!data/processed/.gitkeep
+data/raw/
+data/processed/
+*.log
+.pytest_cache/
