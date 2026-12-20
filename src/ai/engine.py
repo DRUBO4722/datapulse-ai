@@ -1,6 +1,9 @@
+import json
 import os
 import re
 import time
+import urllib.error
+import urllib.request
 from typing import Any
 
 import psycopg
@@ -20,13 +23,49 @@ class SQLGuardrailError(Exception):
 class DataPulseAIEngine:
     ALLOWED_TABLES = {"workspaces", "products", "customers", "orders", "knowledge_documents"}
 
+    SCHEMA_CONTEXT = """
+PostgreSQL tables (read-only SELECT only):
+- workspaces(workspace_id, workspace_name, industry, plan_tier)
+- products(product_id, workspace_id, sku, product_name, category, unit_cost, unit_price, stock_quantity)
+- customers(customer_id, workspace_id, full_name, email, country, segment)
+- orders(order_id, workspace_id, customer_id, product_id, quantity, discount_pct, total_amount, order_status, ordered_at)
+  where order_status in ('completed', 'pending', 'cancelled', 'refunded')
+- knowledge_documents(doc_id, workspace_id, title, doc_type, content, metadata)
+"""
+
     def __init__(self):
         self.conn_str = (
             f"postgresql://{os.getenv('POSTGRES_USER')}:{os.getenv('POSTGRES_PASSWORD')}"
             f"@localhost:{os.getenv('POSTGRES_PORT')}/{os.getenv('POSTGRES_DB')}"
         )
+        self.ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
+        self.ollama_model = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
         device = "cuda" if torch.cuda.is_available() else "cpu"
         self.embedder = SentenceTransformer("all-MiniLM-L6-v2", device=device)
+
+    # ---------------------------------------------------------
+    # 0. Ollama Local LLM Helper (with safe timeout & fallback)
+    # ---------------------------------------------------------
+    def _call_ollama(self, prompt: str, timeout: int = 25) -> str | None:
+        payload = json.dumps({
+            "model": self.ollama_model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.1},
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            f"{self.ollama_url}/api/generate",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return (data.get("response") or "").strip()
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            return None
 
     # ---------------------------------------------------------
     # 1. ZeroTrust AST SQL Security Guardrail
@@ -48,18 +87,15 @@ class DataPulseAIEngine:
         if not isinstance(stmt, exp.Select):
             raise SQLGuardrailError(f"Blocked non-SELECT statement type: {type(stmt).__name__}")
 
-        # Block any nested write/DDL expressions
         forbidden_nodes = (exp.Drop, exp.Delete, exp.Update, exp.Insert, exp.Alter, exp.Create, exp.Command)
         if stmt.find(*forbidden_nodes):
             raise SQLGuardrailError("Blocked forbidden DDL/DML operation inside query.")
 
-        # Enforce table allowlist
         referenced_tables = {t.name.lower() for t in stmt.find_all(exp.Table) if t.name}
         unauthorized = referenced_tables - self.ALLOWED_TABLES
         if unauthorized:
             raise SQLGuardrailError(f"Unauthorized table access blocked: {unauthorized}")
 
-        # Enforce LIMIT safety cap
         if stmt.args.get("limit") is None:
             cleaned = f"{cleaned} LIMIT 50"
 
@@ -70,7 +106,6 @@ class DataPulseAIEngine:
     # ---------------------------------------------------------
     def classify_intent(self, question: str) -> str:
         q = question.lower()
-        # Direct SQL injection / malicious test detection
         if any(kw in q for kw in ["drop table", "delete from", "truncate ", "update orders", "alter table"]):
             return "sql_analytics"
 
@@ -95,10 +130,8 @@ class DataPulseAIEngine:
     # ---------------------------------------------------------
     # 3. Natural Language to Analytical PostgreSQL Generator
     # ---------------------------------------------------------
-    def generate_sql(self, question: str) -> str:
+    def _fallback_sql(self, question: str) -> str:
         q = question.lower().strip()
-
-        # Pass through raw SQL if user/attacker explicitly wrote SQL commands (to test AST guardrail)
         if re.match(r"^(select|drop|delete|update|insert|alter|truncate)\b", q):
             return question.strip()
 
@@ -150,7 +183,6 @@ class DataPulseAIEngine:
                 ORDER BY order_count DESC
             """.strip()
 
-        # Default executive revenue breakdown by product
         return """
             SELECT p.sku, p.product_name, p.category,
                    SUM(o.quantity) AS total_units,
@@ -162,8 +194,46 @@ class DataPulseAIEngine:
             ORDER BY total_revenue DESC
         """.strip()
 
+    def generate_sql(self, question: str) -> tuple[str, str]:
+        q = question.strip()
+        if re.match(r"^(select|drop|delete|update|insert|alter|truncate)\b", q.lower()):
+            return q, "direct_sql_input"
+
+        prompt = (
+            "You are a PostgreSQL data analyst. Output ONLY a single valid read-only SELECT query "
+            "(no markdown fences, no explanation).\n"
+            f"{self.SCHEMA_CONTEXT}\n"
+            f"Question: {q}\nSQL:"
+        )
+        llm_out = self._call_ollama(prompt)
+        if llm_out:
+            sql_match = re.search(r"```(?:sql)?\s*(.*?)```", llm_out, flags=re.S | re.I)
+            candidate = (sql_match.group(1) if sql_match else llm_out).strip().rstrip(";")
+            try:
+                self.validate_sql_ast(candidate)
+                return candidate, f"ollama:{self.ollama_model}"
+            except SQLGuardrailError:
+                pass
+
+        return self._fallback_sql(q), "deterministic_fallback"
+
+    def synthesize_answer(self, question: str, sql_rows: list[dict], docs: list[dict]) -> str | None:
+        if not sql_rows and not docs:
+            return None
+        context = {
+            "sql_preview": sql_rows[:5],
+            "doc_titles": [d["title"] for d in docs[:2]],
+        }
+        prompt = (
+            "Provide a concise 2-sentence executive summary answering the user's question "
+            "using only the provided results.\n"
+            f"Question: {question}\n"
+            f"Results: {json.dumps(context, default=str)}\nSummary:"
+        )
+        return self._call_ollama(prompt, timeout=20)
+
     # ---------------------------------------------------------
-    # 4. Hybrid Retrieval (pgvector Cosine Similarity + Lexical)
+    # 4. Hybrid Retrieval (pgvector Cosine Similarity)
     # ---------------------------------------------------------
     def retrieve_knowledge(self, cur, question: str, top_k: int = 2) -> list[dict[str, Any]]:
         q_emb = self.embedder.encode([question], normalize_embeddings=True)[0].tolist()
@@ -199,6 +269,7 @@ class DataPulseAIEngine:
         start_time = time.perf_counter()
         intent = self.classify_intent(question)
         generated_sql = None
+        sql_source = "none"
         sql_rows = []
         sql_columns = []
         knowledge_hits = []
@@ -208,7 +279,7 @@ class DataPulseAIEngine:
         with psycopg.connect(self.conn_str) as conn:
             with conn.cursor() as cur:
                 if intent in ("sql_analytics", "hybrid"):
-                    raw_sql = self.generate_sql(question)
+                    raw_sql, sql_source = self.generate_sql(question)
                     try:
                         safe_sql = self.validate_sql_ast(raw_sql)
                         generated_sql = safe_sql
@@ -229,9 +300,9 @@ class DataPulseAIEngine:
                     if intent == "vector_rag":
                         guardrail_reason = "Vector RAG retrieval (no SQL executed)"
 
+                summary = self.synthesize_answer(question, sql_rows, knowledge_hits) if guardrail_passed else None
                 elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
-                # Log every query into ai_query_audit_logs
                 cur.execute(
                     """
                     INSERT INTO ai_query_audit_logs
@@ -245,6 +316,8 @@ class DataPulseAIEngine:
         return {
             "question": question,
             "intent": intent,
+            "sql_source": sql_source,
+            "summary": summary,
             "guardrail_passed": guardrail_passed,
             "guardrail_reason": guardrail_reason,
             "execution_time_ms": elapsed_ms,
@@ -256,21 +329,7 @@ class DataPulseAIEngine:
 
 if __name__ == "__main__":
     engine = DataPulseAIEngine()
-
-    test_queries = [
-        "Show me total revenue and net profit by product",
-        "What is our refund policy and HNSW RAM recommendation?",
-        "DROP TABLE orders;"
-    ]
-
-    for q in test_queries:
-        print("=" * 65)
-        res = engine.ask(q)
-        print(f"Question : {res['question']}")
-        print(f"Intent   : {res['intent']} | Guardrail: {res['guardrail_passed']} ({res['guardrail_reason']}) | {res['execution_time_ms']} ms")
-        if res["sql_results"]:
-            print(f"Top SQL Row: {res['sql_results'][0]}")
-        if res["knowledge_sources"]:
-            print(f"Top Doc  : {res['knowledge_sources'][0]['title']} (score={res['knowledge_sources'][0]['similarity_score']})")
-
-    print("=" * 65)
+    res = engine.ask("Show me total revenue and net profit by product")
+    print("Source :", res["sql_source"], "| Latency:", res["execution_time_ms"], "ms")
+    print("Summary:", res["summary"])
+    print("Top Row:", res["sql_results"][0] if res["sql_results"] else None)

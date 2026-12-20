@@ -204,7 +204,7 @@ def serve_dashboard():
     header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
     h1 { margin: 0; font-size: 1.5rem; color: var(--accent); }
     .badge { background: #0284c7; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
-    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 16px; margin-bottom: 24px; }
     .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
     .kpi-label { color: var(--muted); font-size: 0.85rem; }
     .kpi-val { font-size: 1.6rem; font-weight: 700; margin-top: 6px; }

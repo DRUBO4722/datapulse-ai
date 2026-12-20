@@ -8,3 +8,4 @@
 - [x] Step 6: AI Text-to-SQL & Hybrid Retrieval Engine with Guardrails
 - [x] Step 7: FastAPI Backend & User Interface
 - [x] Step 8: Self-Service CSV & Document Vector Ingestion API + UI
+- [x] Step 9: Local LLM Integration (Ollama + qwen2.5-coder:7b) & KPI Grid Polish
