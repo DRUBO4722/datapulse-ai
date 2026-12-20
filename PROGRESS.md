@@ -7,3 +7,4 @@
 - [x] Step 5: Data Engineering Ingestion & Quality Pipeline
 - [x] Step 6: AI Text-to-SQL & Hybrid Retrieval Engine with Guardrails
 - [x] Step 7: FastAPI Backend & User Interface
+- [x] Step 8: Self-Service CSV & Document Vector Ingestion API + UI
