@@ -5,7 +5,14 @@ from src.ai.engine import DataPulseAIEngine
 
 def _make_mock_conn(execute_side_effects):
     mock_cur = MagicMock()
-    mock_cur.execute.side_effect = execute_side_effects
+    def _execute(*args, **kwargs):
+        if execute_side_effects:
+            item = execute_side_effects.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+        return None
+    mock_cur.execute.side_effect = _execute
     mock_cur.description = [MagicMock()]
     mock_cur.description[0].name = "total_revenue"
     mock_cur.fetchall.return_value = [(1234.56,)]
