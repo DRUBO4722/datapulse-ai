@@ -22,10 +22,10 @@ jobs:
       - name: Install lightweight CI dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pydantic>=2.10.0 sqlglot>=25.0.0 fastapi>=0.115.0 python-multipart>=0.0.9 pytest>=8.0.0
+          pip install pydantic>=2.10.0 sqlglot>=25.0.0 fastapi>=0.115.0 python-multipart>=0.0.9 pytest>=8.0.0 psycopg[binary]>=3.2.0
 
       - name: Syntax check
         run: python -m compileall -q src tests
 
-      - name: Run guardrail & contract tests
-        run: pytest -q tests/test_ci_contracts.py
+      - name: Run full unit & security test suite
+        run: pytest -v
