@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import time
@@ -12,6 +13,8 @@ import torch
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 from sqlglot import exp
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -47,10 +50,12 @@ PostgreSQL tables (read-only SELECT only):
     # 0. Ollama Local LLM Helper (with safe timeout & fallback)
     # ---------------------------------------------------------
     def _call_ollama(self, prompt: str, timeout: int = 25) -> str | None:
+        keep_alive = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
         payload = json.dumps({
             "model": self.ollama_model,
             "prompt": prompt,
             "stream": False,
+            "keep_alive": keep_alive,
             "options": {"temperature": 0.1},
         }).encode("utf-8")
 
@@ -64,7 +69,14 @@ PostgreSQL tables (read-only SELECT only):
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 return (data.get("response") or "").strip()
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            logger.warning(
+                "Ollama request failed model=%s url=%s timeout=%s error=%s",
+                self.ollama_model,
+                self.ollama_url,
+                timeout,
+                exc,
+            )
             return None
 
     # ---------------------------------------------------------
