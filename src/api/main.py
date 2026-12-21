@@ -133,6 +133,9 @@ async def ingest_products_csv(file: UploadFile = File(...), workspace_id: int = 
         "quarantined_count": len(quarantined),
         "quarantined_rows": quarantined[:10],
     }
+    cache = getattr(engine, "cache", None)
+    if cache is not None:
+        cache.invalidate_workspace(workspace_id)
 
 
 @app.post("/api/ingest/document")
@@ -158,6 +161,9 @@ def ingest_knowledge_document(
             )
             doc_id = cur.fetchone()[0]
         conn.commit()
+    cache = getattr(engine, "cache", None)
+    if cache is not None:
+        cache.invalidate_workspace(workspace_id)
 
     return {"status": "indexed", "doc_id": doc_id, "title": title, "embedding_dim": len(emb)}
 

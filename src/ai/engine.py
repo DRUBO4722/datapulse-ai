@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Any
+from src.ai.cache import TTLQueryCache
 
 import psycopg
 import sqlglot
@@ -37,6 +38,7 @@ PostgreSQL tables (read-only SELECT only):
 """
 
     def __init__(self):
+        self.cache = TTLQueryCache(ttl_seconds=300.0, max_size=256)
         self.conn_str = (
             f"postgresql://{os.getenv('POSTGRES_USER')}:{os.getenv('POSTGRES_PASSWORD')}"
             f"@localhost:{os.getenv('POSTGRES_PORT')}/{os.getenv('POSTGRES_DB')}"
@@ -282,6 +284,13 @@ PostgreSQL tables (read-only SELECT only):
     # ---------------------------------------------------------
     def ask(self, question: str, workspace_id: int = 1) -> dict[str, Any]:
         start_time = time.perf_counter()
+        cache = getattr(self, "cache", None)
+        if cache is not None:
+            cached = cache.get(workspace_id, question)
+            if cached is not None:
+                cached["cache_hit"] = True
+                cached["execution_time_ms"] = round((time.perf_counter() - start_time) * 1000, 2)
+                return cached
         intent = self.classify_intent(question)
         generated_sql = None
         sql_source = "none"
@@ -342,7 +351,7 @@ PostgreSQL tables (read-only SELECT only):
                 )
             conn.commit()
 
-        return {
+        response_payload = {
             "question": question,
             "intent": intent,
             "sql_source": sql_source,
@@ -354,7 +363,12 @@ PostgreSQL tables (read-only SELECT only):
             "generated_sql": generated_sql,
             "sql_results": sql_rows,
             "knowledge_sources": knowledge_hits,
+            "cache_hit": False,
         }
+        cache = getattr(self, "cache", None)
+        if cache is not None and guardrail_passed:
+            cache.set(workspace_id, question, response_payload)
+        return response_payload
 
 
 if __name__ == "__main__":
