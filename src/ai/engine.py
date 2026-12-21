@@ -194,15 +194,18 @@ PostgreSQL tables (read-only SELECT only):
             ORDER BY total_revenue DESC
         """.strip()
 
-    def generate_sql(self, question: str) -> tuple[str, str]:
+    def generate_sql(self, question: str, error_feedback: str | None = None) -> tuple[str, str]:
         q = question.strip()
         if re.match(r"^(select|drop|delete|update|insert|alter|truncate)\b", q.lower()):
             return q, "direct_sql_input"
 
+        feedback_block = ""
+        if error_feedback:
+            feedback_block = f"\nPrevious attempt failed with error: {error_feedback}\nFix the SQL query so it is valid PostgreSQL SELECT.\n"
         prompt = (
             "You are a PostgreSQL data analyst. Output ONLY a single valid read-only SELECT query "
             "(no markdown fences, no explanation).\n"
-            f"{self.SCHEMA_CONTEXT}\n"
+            f"{self.SCHEMA_CONTEXT}{feedback_block}\n"
             f"Question: {q}\nSQL:"
         )
         llm_out = self._call_ollama(prompt)
@@ -278,22 +281,36 @@ PostgreSQL tables (read-only SELECT only):
 
         with psycopg.connect(self.conn_str) as conn:
             with conn.cursor() as cur:
+                sql_attempts = 0
+                max_retries = 2
                 if intent in ("sql_analytics", "hybrid"):
-                    raw_sql, sql_source = self.generate_sql(question)
-                    try:
-                        safe_sql = self.validate_sql_ast(raw_sql)
-                        generated_sql = safe_sql
-                        cur.execute(safe_sql)
-                        sql_columns = [desc.name for desc in cur.description]
-                        fetched = cur.fetchall()
-                        sql_rows = [
-                            {col: (float(val) if hasattr(val, "is_finite") else val) for col, val in zip(sql_columns, row)}
-                            for row in fetched
-                        ]
-                    except SQLGuardrailError as sec_err:
-                        guardrail_passed = False
-                        guardrail_reason = str(sec_err)
-                        generated_sql = raw_sql
+                    last_error: str | None = None
+                    for attempt in range(max_retries + 1):
+                        sql_attempts = attempt + 1
+                        raw_sql, sql_source = self.generate_sql(question, error_feedback=last_error)
+                        try:
+                            safe_sql = self.validate_sql_ast(raw_sql)
+                            generated_sql = safe_sql
+                            cur.execute(safe_sql)
+                            sql_columns = [desc.name for desc in cur.description]
+                            fetched = cur.fetchall()
+                            sql_rows = [
+                                {col: (float(val) if hasattr(val, "is_finite") else val) for col, val in zip(sql_columns, row)}
+                                for row in fetched
+                            ]
+                            break
+                        except SQLGuardrailError as sec_err:
+                            guardrail_passed = False
+                            guardrail_reason = str(sec_err)
+                            generated_sql = raw_sql
+                            break
+                        except psycopg.Error as db_err:
+                            conn.rollback()
+                            last_error = str(db_err).strip()
+                            generated_sql = raw_sql
+                            if attempt == max_retries:
+                                guardrail_passed = False
+                                guardrail_reason = f"SQL execution failed after {sql_attempts} attempts: {last_error}" 
 
                 if guardrail_passed and intent in ("vector_rag", "hybrid"):
                     knowledge_hits = self.retrieve_knowledge(cur, question, top_k=2)
@@ -317,6 +334,7 @@ PostgreSQL tables (read-only SELECT only):
             "question": question,
             "intent": intent,
             "sql_source": sql_source,
+            "sql_attempts": sql_attempts,
             "summary": summary,
             "guardrail_passed": guardrail_passed,
             "guardrail_reason": guardrail_reason,
