@@ -41,3 +41,10 @@ Run `python3 scripts/eval_pipeline.py` against a live server (`uvicorn src.api.m
 
 - **Pass rate:** `6/6` (100%)
 - **Latency summary:** `p50 = 1201.4 ms` | `p95 = 2863.0 ms` | `min = 10.4 ms` | `max = 2863.0 ms`
+
+## Caching & Observability
+
+- **In-Memory TTL Query Cache (`src/ai/cache.py`):** Thread-safe cache (300s default TTL, max 256 entries) integrated into `DataPulseAIEngine.ask()` for sub-10ms repeated query responses.
+- **Workspace-Level Invalidation:** Automatically invalidates cached entries for a workspace on CSV (`/api/ingest/products-csv`) and document (`/api/ingest/document`) ingestion.
+- **Cache Stats Endpoint (`GET /api/cache/stats`):** Exposes live `enabled`, `size`, `hits`, `misses`, and `hit_rate` metrics.
+- **Automated Test Suite:** 21 passing tests covering AST security guardrails, data contracts, self-correction retries, TTL caching, and observability endpoints, enforced on every push via GitHub Actions (`.github/workflows/ci.yml`).
