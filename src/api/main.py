@@ -168,6 +168,14 @@ def ingest_knowledge_document(
     return {"status": "indexed", "doc_id": doc_id, "title": title, "embedding_dim": len(emb)}
 
 
+@app.get("/api/cache/stats")
+def get_cache_stats():
+    cache = getattr(engine, "cache", None)
+    if cache is None:
+        return {"enabled": False, "size": 0, "hits": 0, "misses": 0, "hit_rate": 0.0}
+    return {"enabled": True, **cache.stats()}
+
+
 @app.get("/api/audit-logs")
 def get_audit_logs():
     with psycopg.connect(engine.conn_str) as conn:
